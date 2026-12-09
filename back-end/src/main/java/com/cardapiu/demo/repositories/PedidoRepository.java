@@ -2,13 +2,19 @@ package com.cardapiu.demo.repositories;
 
 import com.cardapiu.demo.models.Pedido;
 import com.cardapiu.demo.models.StatusPedido;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface PedidoRepository extends JpaRepository<Pedido, Long> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Pedido> findOneById(Long id);
+
     // Filtra pedidos por Status
     List<Pedido> findAllByStatus(StatusPedido status);
 

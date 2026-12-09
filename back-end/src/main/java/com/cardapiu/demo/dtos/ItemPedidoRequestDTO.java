@@ -1,4 +1,9 @@
 package com.cardapiu.demo.dtos;
 
-public record ItemPedidoRequestDTO(Long produtoId, Integer quantidade
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+
+public record ItemPedidoRequestDTO(
+        @NotNull @Positive Long produtoId,
+        @NotNull @Positive Integer quantidade
 ) {}

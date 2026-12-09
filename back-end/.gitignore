@@ -3,7 +3,7 @@ target/
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
-back-end/src/main/resources/cardapiu-firebase-adminsdk.json
+/src/main/resources/cardapiu-firebase-adminsdk.json
 
 ### STS ###
 .apt_generated

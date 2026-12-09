@@ -37,11 +37,17 @@ public class SecurityConfigurations {
                         .requestMatchers(HttpMethod.PUT, "/restaurantes/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/restaurantes/**").hasRole("ADMIN")
 
-                        .requestMatchers(HttpMethod.POST, "/produtos").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/pedidos/*/status").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/pedidos/restaurante/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/pedidos/meus-pedidos/**").hasRole("USER")
+
+                        .requestMatchers(HttpMethod.GET, "/produtos", "/produtos/**").hasAnyRole("ADMIN", "USER")
+                        .requestMatchers("/produtos", "/produtos/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/categorias", "/categorias/**").authenticated()
+                        .requestMatchers("/categorias", "/categorias/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/entregadores").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/pedidos").hasAnyRole("ADMIN", "USER")
 
-                        .requestMatchers("/produtos/**").hasAnyRole("ADMIN", "USER")
                         .requestMatchers("/cardapio/**").hasAnyRole("ADMIN", "USER")
 
                         .requestMatchers("/entregadores/**").hasAnyRole("ADMIN", "DELIVERER")
