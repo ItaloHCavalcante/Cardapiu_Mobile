@@ -11,14 +11,16 @@ import com.cardapiu.demo.repositories.PedidoRepository;
 import com.cardapiu.demo.repositories.ProdutoRepository;
 import com.cardapiu.demo.repositories.RestauranteRepository;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
-import java.util.stream.Collectors;
+import java.util.Objects;
 
 @Service
 public class PedidoService {
@@ -42,9 +44,9 @@ public class PedidoService {
     private NotificationService notificationService;
 
     @Transactional
-    public Pedido criarPedido(PedidoRequestDTO pedidoRequestDTO, Usuario cliente) {
+    public PedidoResponseDTO criarPedido(PedidoRequestDTO pedidoRequestDTO, Usuario cliente) {
         Restaurante restaurante = restauranteRepository.findById(pedidoRequestDTO.restauranteId())
-                .orElseThrow(() -> new RuntimeException("Restaurante não encontrado: " + pedidoRequestDTO.restauranteId()));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Restaurante não encontrado: " + pedidoRequestDTO.restauranteId()));
 
         Pedido pedido = new Pedido();
         pedido.setCliente(cliente);
@@ -61,10 +63,10 @@ public class PedidoService {
 
         for (ItemPedidoRequestDTO itemDTO : pedidoRequestDTO.itens()) {
             Produto produto = produtoRepository.findById(itemDTO.produtoId())
-                    .orElseThrow(() -> new RuntimeException("Produto não encontrado: " + itemDTO.produtoId()));
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Produto não encontrado: " + itemDTO.produtoId()));
 
-            if (!produto.getRestaurante().getId().equals(restaurante.getId())) {
-                throw new RuntimeException("Produto com ID " + itemDTO.produtoId() + " não pertence ao restaurante com ID " + restaurante.getId());
+            if (produto.getRestaurante() == null || !produto.getRestaurante().getId().equals(restaurante.getId())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Produto não pertence ao restaurante");
             }
 
             ItemPedido itemPedido = new ItemPedido();
@@ -85,19 +87,43 @@ public class PedidoService {
         pedidoSalvo.setValorTotal(valorTotalCalculado);
         pedidoSalvo.setItens(itensPedido);
 
-        return pedidoRepository.save(pedidoSalvo);
+        return new PedidoResponseDTO(pedidoSalvo, null);
     }
 
-    public Pedido atualizarStatus(Long id, UpdateStatusDTO data) {
-        Pedido pedido = pedidoRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Pedido não encontrado"));
+    @Transactional
+    public PedidoResponseDTO atualizarStatus(Long id, UpdateStatusDTO data) {
+        Pedido pedido = pedidoRepository.findOneById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Pedido não encontrado"));
 
-        pedido.setStatus(data.status());
-        Pedido pedidoAtualizado = pedidoRepository.save(pedido);
+        if (pedido.getStatus() != data.status()) {
+            if (!transicaoPermitida(pedido, data.status())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Transição de status inválida");
+            }
 
-        enviarNotificacaoDeStatus(pedidoAtualizado);
+            pedido.setStatus(data.status());
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    enviarNotificacaoDeStatus(pedido);
+                }
+            });
+        }
 
-        return pedidoAtualizado;
+        return respostaComEntrega(pedido);
+    }
+
+    private boolean transicaoPermitida(Pedido pedido, StatusPedido destino) {
+        boolean retirada = pedido.getTipoEntrega() == TipoEntrega.RETIRADA_NO_LOCAL;
+        return switch (pedido.getStatus()) {
+            case PENDENTE -> destino == StatusPedido.CONFIRMADO || destino == StatusPedido.CANCELADO;
+            case CONFIRMADO -> destino == StatusPedido.EM_PREPARO || destino == StatusPedido.CANCELADO;
+            case EM_PREPARO -> destino == StatusPedido.CANCELADO
+                    || destino == (retirada ? StatusPedido.ENTREGUE : StatusPedido.AGUARDANDO_ENTREGADOR);
+            case AGUARDANDO_ENTREGADOR -> destino == StatusPedido.SAIU_PARA_ENTREGA
+                    || destino == StatusPedido.CANCELADO;
+            case SAIU_PARA_ENTREGA -> destino == StatusPedido.ENTREGUE;
+            case ENTREGUE, CANCELADO -> false;
+        };
     }
 
     private void enviarNotificacaoDeStatus(Pedido pedido) {
@@ -121,42 +147,47 @@ public class PedidoService {
         }
     }
 
-    public Pedido buscarPorId(Long id) {
-        return pedidoRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Pedido não encontrado"));
+    @Transactional(readOnly = true)
+    public PedidoResponseDTO buscarPedidoParaRastreio(Long pedidoId, Usuario usuario) {
+        Pedido pedido = pedidoRepository.findById(pedidoId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Pedido não encontrado"));
+
+        if (usuario.getRole() != UserRole.ADMIN
+                && (pedido.getCliente() == null || !Objects.equals(pedido.getCliente().getId(), usuario.getId()))) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Pedido não encontrado");
+        }
+
+        return respostaComEntrega(pedido);
     }
 
-    public PedidoResponseDTO buscarPedidoParaRastreio(Long pedidoId) {
-        Pedido pedido = pedidoRepository.findById(pedidoId)
-                .orElseThrow(() -> new RuntimeException("Pedido não encontrado"));
-
-        Optional<Entrega> entregaOptional = entregaRepository.findByPedidoId(pedidoId);
-        Long entregaId = entregaOptional.map(Entrega::getId).orElse(null);
-
+    private PedidoResponseDTO respostaComEntrega(Pedido pedido) {
+        Long entregaId = entregaRepository.findByPedidoId(pedido.getId()).map(Entrega::getId).orElse(null);
         return new PedidoResponseDTO(pedido, entregaId);
     }
 
-    // --- Novos métodos para listagem de pedidos ---
-
-    // Lista pedidos ativos para um cliente (exclui CANCELADO e ENTREGUE)
-    public List<Pedido> listarPedidosAtivosParaCliente(Long clienteId) {
-        List<StatusPedido> statusExcluidos = Arrays.asList(StatusPedido.CANCELADO, StatusPedido.ENTREGUE);
-        return pedidoRepository.findAllByClienteIdAndStatusNotIn(clienteId, statusExcluidos);
+    @Transactional(readOnly = true)
+    public List<PedidoResponseDTO> listarPedidosAtivosParaCliente(Long clienteId) {
+        List<StatusPedido> excluidos = List.of(StatusPedido.CANCELADO, StatusPedido.ENTREGUE);
+        return pedidoRepository.findAllByClienteIdAndStatusNotIn(clienteId, excluidos).stream()
+                .map(pedido -> new PedidoResponseDTO(pedido, null)).toList();
     }
 
-    // Lista pedidos ativos para um restaurante (exclui CANCELADO e ENTREGUE)
-    public List<Pedido> listarPedidosAtivosParaRestaurante(Long restauranteId) {
-        List<StatusPedido> statusExcluidos = Arrays.asList(StatusPedido.CANCELADO, StatusPedido.ENTREGUE);
-        return pedidoRepository.findAllByRestauranteIdAndStatusNotIn(restauranteId, statusExcluidos);
+    @Transactional(readOnly = true)
+    public List<PedidoResponseDTO> listarPedidosAtivosParaRestaurante(Long restauranteId) {
+        List<StatusPedido> excluidos = List.of(StatusPedido.CANCELADO, StatusPedido.ENTREGUE);
+        return pedidoRepository.findAllByRestauranteIdAndStatusNotIn(restauranteId, excluidos).stream()
+                .map(pedido -> new PedidoResponseDTO(pedido, null)).toList();
     }
 
-    // Lista todos os pedidos de um cliente (incluindo finalizados)
-    public List<Pedido> listarTodosPedidosParaCliente(Long clienteId) {
-        return pedidoRepository.findAllByClienteId(clienteId);
+    @Transactional(readOnly = true)
+    public List<PedidoResponseDTO> listarTodosPedidosParaCliente(Long clienteId) {
+        return pedidoRepository.findAllByClienteId(clienteId).stream()
+                .map(pedido -> new PedidoResponseDTO(pedido, null)).toList();
     }
 
-    // Lista todos os pedidos de um restaurante (incluindo finalizados)
-    public List<Pedido> listarTodosPedidosParaRestaurante(Long restauranteId) {
-        return pedidoRepository.findAllByRestauranteId(restauranteId);
+    @Transactional(readOnly = true)
+    public List<PedidoResponseDTO> listarTodosPedidosParaRestaurante(Long restauranteId) {
+        return pedidoRepository.findAllByRestauranteId(restauranteId).stream()
+                .map(pedido -> new PedidoResponseDTO(pedido, null)).toList();
     }
 }

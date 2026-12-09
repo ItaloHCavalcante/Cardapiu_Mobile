@@ -2,6 +2,7 @@ package com.cardapiu.demo.dtos;
 
 import com.cardapiu.demo.models.Pedido;
 import com.cardapiu.demo.models.StatusPedido;
+import com.cardapiu.demo.models.TipoEntrega;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -13,7 +14,9 @@ public record PedidoResponseDTO(
         StatusPedido status,
         Double valorTotal,
         String observacao,
-        Long entregaId // Campo crucial para o rastreamento
+        Long entregaId,
+        TipoEntrega tipoEntrega,
+        List<ItemPedidoResponseDTO> itens
 ) {
     public PedidoResponseDTO(Pedido pedido, Long entregaId) {
         this(
@@ -22,7 +25,14 @@ public record PedidoResponseDTO(
                 pedido.getStatus(),
                 pedido.getValorTotal(),
                 pedido.getObservacao(),
-                entregaId // Incluindo o ID da entrega
+                entregaId,
+                pedido.getTipoEntrega(),
+                pedido.getItens().stream()
+                        .map(item -> new ItemPedidoResponseDTO(
+                                item.getProduto().getNome(),
+                                item.getQuantidade(),
+                                item.getPrecoUnitario()))
+                        .collect(Collectors.toList())
         );
     }
 }

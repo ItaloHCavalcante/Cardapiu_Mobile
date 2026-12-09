@@ -64,6 +64,11 @@ enum OrderStatus {
     _ => false,
   };
 
+  bool get isActive => switch (this) {
+    OrderStatus.entregue || OrderStatus.cancelado || OrderStatus.finalizado => false,
+    _ => true,
+  };
+
   static OrderStatus fromApi(String? value) {
     final normalized = value?.toUpperCase().trim();
     return switch (normalized) {

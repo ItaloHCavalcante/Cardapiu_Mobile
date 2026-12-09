@@ -1,5 +1,4 @@
 import 'dart:convert';
-
 import '../../../nucleo/rede/api_client.dart';
 import '../dominio/user_role.dart';
 
@@ -9,14 +8,22 @@ class AuthRepository {
   final ApiClient _client;
 
   Future<String> login({required String login, required String senha}) async {
-    final data = await _client.postJson('/auth/login', {
-      'login': login,
-      'senha': senha,
-    });
-    if (data is Map && data['token'] is String) {
-      return data['token'] as String;
+    try {
+      final data = await _client.postJson('/auth/login', {
+        'login': login,
+        'senha': senha,
+      });
+
+      if (data is Map && data['token'] is String) {
+        return data['token'] as String;
+      }
+
+      throw ApiClientException('Resposta de login sem token.');
+    } on ApiClientException {
+      rethrow;
+    } catch (e) {
+      throw ApiClientException('Erro inesperado ao realizar o login.');
     }
-    throw ApiClientException('Resposta de login sem token.');
   }
 
   Future<void> register({
@@ -24,11 +31,17 @@ class AuthRepository {
     required String senha,
     required UserRole role,
   }) async {
-    await _client.postJson('/auth/register', {
-      'login': login,
-      'senha': senha,
-      'role': role.apiValue,
-    });
+    try {
+      await _client.postJson('/auth/register', {
+        'login': login,
+        'senha': senha,
+        'role': role.apiValue,
+      });
+    } on ApiClientException {
+      rethrow;
+    } catch (e) {
+      throw ApiClientException('Não foi possível realizar o cadastro.');
+    }
   }
 
   UserRole? roleFromJwt(String token) {

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
 import '../../../aplicativo/providers.dart';
 import '../../../nucleo/utilitarios/currency.dart';
@@ -17,12 +18,19 @@ class OrderLookupPage extends ConsumerStatefulWidget {
 class _OrderLookupPageState extends ConsumerState<OrderLookupPage> {
   final _orderId = TextEditingController();
   bool _isLoading = false;
-  late Future<List<OrderSummary>> _activeOrdersFuture;
+  late Future<(List<OrderSummary>, List<OrderSummary>)> _ordersFuture;
 
   @override
   void initState() {
     super.initState();
-    _activeOrdersFuture = _loadActiveOrders();
+    _ordersFuture = _loadOrders();
+  }
+
+  Future<(List<OrderSummary>, List<OrderSummary>)> _loadOrders() async {
+    final allOrders = await ref.read(orderRepositoryProvider).fetchMyOrders();
+    final active = allOrders.where((o) => o.status.isActive).toList();
+    final history = allOrders.where((o) => !o.status.isActive).toList();
+    return (active, history);
   }
 
   @override
@@ -34,117 +42,59 @@ class _OrderLookupPageState extends ConsumerState<OrderLookupPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Acompanhar pedido')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Pedidos ativos',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              IconButton(
-                tooltip: 'Atualizar',
-                onPressed: () {
-                  setState(() => _activeOrdersFuture = _loadActiveOrders());
-                },
-                icon: const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-          FutureBuilder<List<OrderSummary>>(
-            future: _activeOrdersFuture,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 24),
-                  child: Center(child: CircularProgressIndicator()),
-                );
-              }
+      appBar: AppBar(title: const Text('Meus Pedidos')),
+      body: RefreshIndicator(
+        onRefresh: () async {
+          setState(() => _ordersFuture = _loadOrders());
+        },
+        child: FutureBuilder<(List<OrderSummary>, List<OrderSummary>)>(
+          future: _ordersFuture,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
 
-              if (snapshot.hasError) {
-                return Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Text(snapshot.error.toString()),
-                  ),
-                );
-              }
-
-              final orders = snapshot.data ?? const [];
-              if (orders.isEmpty) {
-                return const Card(
-                  child: Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text('Nenhum pedido ativo encontrado.'),
-                  ),
-                );
-              }
-
-              return Column(
-                children: orders.map((order) {
-                  return Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.receipt_long_outlined),
-                      title: Text('Pedido #${order.id}'),
-                      subtitle: Text(order.status.label),
-                      trailing: Text(money(order.total)),
-                      onTap: () => _openOrder(order.id, initialOrder: order),
+            if (snapshot.hasError) {
+              return ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Text(snapshot.error.toString()),
                     ),
-                  );
-                }).toList(),
+                  ),
+                ],
               );
-            },
-          ),
-          const SizedBox(height: 20),
-          Text(
-            'Buscar por numero',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _orderId,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'Numero do pedido',
-              prefixIcon: Icon(Icons.receipt_long_outlined),
-            ),
-          ),
-          const SizedBox(height: 12),
-          AsyncButton(
-            label: 'Buscar pedido',
-            icon: Icons.search,
-            isBusy: _isLoading,
-            onPressed: _lookup,
-          ),
-        ],
+            }
+
+            final (activeOrders, historyOrders) = snapshot.data ?? ([], []);
+
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                _SectionHeader(
+                  title: 'Pedidos ativos',
+                  onRefresh: () {
+                    setState(() => _ordersFuture = _loadOrders());
+                  },
+                ),
+                if (activeOrders.isEmpty)
+                  const _EmptyState(message: 'Nenhum pedido ativo no momento.')
+                else
+                  ...activeOrders.map((order) => _OrderCard(order: order)),
+                const SizedBox(height: 24),
+                const _SectionHeader(title: 'Histórico de pedidos'),
+                if (historyOrders.isEmpty)
+                  const _EmptyState(message: 'Você ainda não possui histórico.')
+                else
+                  ...historyOrders.map((order) => _OrderCard(order: order)),
+              ],
+            );
+          },
+        ),
       ),
     );
-  }
-
-  Future<List<OrderSummary>> _loadActiveOrders() {
-    return ref.read(orderRepositoryProvider).fetchMyActiveOrders();
-  }
-
-  Future<void> _lookup() async {
-    final id = int.tryParse(_orderId.text.trim());
-    if (id == null) return;
-    setState(() => _isLoading = true);
-
-    try {
-      final order = await ref.read(orderRepositoryProvider).fetchOrder(id);
-      await _openOrder(id, initialOrder: order);
-    } catch (exception) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(exception.toString())));
-    } finally {
-      if (mounted) setState(() => _isLoading = false);
-    }
   }
 
   Future<void> _openOrder(int id, {OrderSummary? initialOrder}) async {
@@ -153,6 +103,109 @@ class _OrderLookupPageState extends ConsumerState<OrderLookupPage> {
       MaterialPageRoute<void>(
         builder: (_) =>
             OrderTrackingPage(orderId: id, initialOrder: initialOrder),
+      ),
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({required this.title, this.onRefresh});
+
+  final String title;
+  final VoidCallback? onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+            ),
+          ),
+          if (onRefresh != null)
+            IconButton(
+              tooltip: 'Atualizar',
+              onPressed: onRefresh,
+              icon: const Icon(Icons.refresh),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(
+          message,
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: Colors.grey[600],
+              ),
+        ),
+      ),
+    );
+  }
+}
+
+class _OrderCard extends StatelessWidget {
+  const _OrderCard({required this.order});
+
+  final OrderSummary order;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        leading: Icon(
+          order.status.isActive
+              ? Icons.receipt_long_outlined
+              : Icons.history_outlined,
+          color: order.status.isActive
+              ? Theme.of(context).colorScheme.primary
+              : null,
+        ),
+        title: Text('Pedido #${order.id}'),
+        subtitle: Text(order.status.label),
+        trailing: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              money(order.total),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            if (order.createdAt != null)
+              Text(
+                DateFormat('dd/MM/HH:mm').format(order.createdAt!),
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+          ],
+        ),
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => OrderTrackingPage(
+                orderId: order.id,
+                initialOrder: order,
+              ),
+            ),
+          );
+        },
       ),
     );
   }

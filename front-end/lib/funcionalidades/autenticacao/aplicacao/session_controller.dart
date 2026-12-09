@@ -93,6 +93,8 @@ class SessionController extends ChangeNotifier {
 
     try {
       await action();
+    } on ApiClientException catch (e) {
+      error = e.message;
     } catch (exception) {
       error = exception.toString();
     } finally {
