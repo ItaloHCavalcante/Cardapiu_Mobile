@@ -1,8 +1,8 @@
-import 'package:dio/dio.dart';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 
 class ApiClientException implements Exception {
   ApiClientException(this.message, {this.statusCode});
-
   final String message;
   final int? statusCode;
 
@@ -11,74 +11,89 @@ class ApiClientException implements Exception {
 }
 
 class ApiClient {
-  ApiClient(String baseUrl)
-    : _dio = Dio(
-        BaseOptions(
-          baseUrl: baseUrl,
-          connectTimeout: const Duration(seconds: 12),
-          receiveTimeout: const Duration(seconds: 20),
-          headers: {'Content-Type': 'application/json'},
-        ),
-      ) {
-    _dio.interceptors.add(
-      InterceptorsWrapper(
-        onRequest: (options, handler) {
-          final token = _token;
-          if (token != null && token.isNotEmpty) {
-            options.headers['Authorization'] = 'Bearer $token';
-          }
-          handler.next(options);
-        },
-      ),
-    );
-  }
+  ApiClient(this.baseUrl);
 
-  final Dio _dio;
+  final String baseUrl;
+  final http.Client _httpClient = http.Client();
   String? _token;
 
   void setToken(String? token) {
     _token = token;
   }
 
-  Future<dynamic> getJson(String path) async {
+  Map<String, String> get _headers {
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+    };
+    if (_token != null && _token!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $_token';
+    }
+    return headers;
+  }
+
+  Future<dynamic> getJson(String endpoint) async {
+    final url = Uri.parse('$baseUrl$endpoint');
     try {
-      return (await _dio.get<dynamic>(path)).data;
-    } on DioException catch (error) {
-      throw _toException(error);
+      final response = await _httpClient.get(url, headers: _headers);
+      return _processResponse(response);
+    } catch (e) {
+      if (e is ApiClientException) rethrow;
+      throw ApiClientException('Falha de conexão com o servidor.');
     }
   }
 
-  Future<dynamic> postJson(String path, Map<String, dynamic> body) async {
+  Future<dynamic> postJson(String endpoint, Map<String, dynamic> body) async {
+    final url = Uri.parse('$baseUrl$endpoint');
     try {
-      return (await _dio.post<dynamic>(path, data: body)).data;
-    } on DioException catch (error) {
-      throw _toException(error);
+      final response = await _httpClient.post(
+        url,
+        headers: _headers,
+        body: jsonEncode(body),
+      );
+      return _processResponse(response);
+    } catch (e) {
+      if (e is ApiClientException) rethrow;
+      throw ApiClientException('Falha de conexão com o servidor.');
     }
   }
 
-  Future<dynamic> patchJson(String path, Map<String, dynamic> body) async {
+  Future<dynamic> patchJson(String endpoint, Map<String, dynamic> body) async {
+    final url = Uri.parse('$baseUrl$endpoint');
     try {
-      return (await _dio.patch<dynamic>(path, data: body)).data;
-    } on DioException catch (error) {
-      throw _toException(error);
+      final response = await _httpClient.patch(
+        url,
+        headers: _headers,
+        body: jsonEncode(body),
+      );
+      return _processResponse(response);
+    } catch (e) {
+      if (e is ApiClientException) rethrow;
+      throw ApiClientException('Falha de conexão com o servidor.');
     }
   }
 
-  ApiClientException _toException(DioException error) {
-    final data = error.response?.data;
-    final statusCode = error.response?.statusCode;
-    var message = 'Falha de comunicacao com a API.';
+  dynamic _processResponse(http.Response response) {
+    final responseData =
+    response.body.isNotEmpty ? jsonDecode(response.body) : null;
 
-    if (data is String && data.trim().isNotEmpty) {
-      message = data;
-    } else if (data is Map && data['message'] != null) {
-      message = data['message'].toString();
-    } else if (error.message != null && error.message!.isNotEmpty) {
-      message = error.message!;
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return responseData;
     }
 
-    return ApiClientException(message, statusCode: statusCode);
+    if (responseData is Map && responseData.containsKey('mensagem')) {
+      throw ApiClientException(
+        responseData['mensagem'].toString(),
+        statusCode: response.statusCode,
+      );
+    }
+
+    throw ApiClientException(
+      'Erro na requisição (${response.statusCode})',
+      statusCode: response.statusCode,
+    );
   }
 
-  void close() => _dio.close();
+  void close() {
+    _httpClient.close();
+  }
 }

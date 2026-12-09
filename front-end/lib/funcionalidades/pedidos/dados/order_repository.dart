@@ -34,8 +34,8 @@ class OrderRepository {
   }
 
   Future<List<OrderSummary>> fetchRestaurantActiveOrders(
-    int restaurantId,
-  ) async {
+      int restaurantId,
+      ) async {
     final data = await _client.getJson(
       '/pedidos/restaurante/$restaurantId/ativos',
     );
